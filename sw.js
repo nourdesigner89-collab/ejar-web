@@ -1,7 +1,7 @@
 // Service worker for اجار — enables offline use.
 // Strategy: cache-first with background refresh (stale-while-revalidate),
 // so the app shell, icons, and fonts work without internet after the first visit.
-const CACHE_NAME = 'ejar-cache-v4';
+const CACHE_NAME = 'ejar-cache-v5';
 const CORE_ASSETS = [
   './',
   './index.html',
