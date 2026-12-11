@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
-<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self' data: blob: https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://www.gstatic.com; frame-src 'self' blob: data: about: https://*.firebaseapp.com; object-src 'none'; base-uri 'self'; form-action 'self'"><script>try{var _p=localStorage.getItem('ejar_theme_pref')||'dark';var _l=_p==='light'||(_p==='auto'&&window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches);document.documentElement.setAttribute('data-theme',_l?'light':'dark');}catch(e){}</script>
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self' data: blob: https://notify.ejarrent.app https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://www.gstatic.com; frame-src 'self' blob: data: about: https://*.firebaseapp.com; object-src 'none'; base-uri 'self'; form-action 'self'"><script>try{var _p=localStorage.getItem('ejar_theme_pref')||'dark';var _l=_p==='light'||(_p==='auto'&&window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches);document.documentElement.setAttribute('data-theme',_l?'light':'dark');}catch(e){}</script>
 <script>(function(){var p='auto';try{p=localStorage.getItem('ejar_lang')||'auto';}catch(e){}
 var l=(p==='auto')?(((navigator.language||'ar')+'').toLowerCase().indexOf('en')===0?'en':'ar'):p;
 window.EJAR_LANG=l;var h=document.documentElement;h.lang=l;h.dir=(l==='en')?'ltr':'rtl';})();</script>
@@ -2488,7 +2488,7 @@ function subscriptionPlansHtml(){
 }
 const CONTACT_EMAIL = 'support@ejarrent.app';   // support mailbox (leave '' to hide every e-mail button)
 const SITE_URL = 'https://ejarrent.app';
-const APK_URL = 'https://ejarrent.app/EjarRent.apk';
+const APK_URL = 'https://ejarrent.app/get.html';
 const CONTACT_WHATSAPP = '963942010040'; // e.g. '9639xxxxxxxx' (no +, no leading 0) — leave '' to hide the WhatsApp button
 const PLAY_STORE_URL = ''; // fill in once published on Google Play, e.g. 'https://play.google.com/store/apps/details?id=...'
 const OWNER_UNLOCK_PREFIX = 'ejar_owner_unlocked_';
@@ -3250,6 +3250,10 @@ async function refreshRenewReq(){
   }catch(e){ if(renewReq===undefined) renewReq = null; }
 }
 setInterval(()=>{ if(authUser && isOwnerAcct() && subscriptionExpiresAt && Date.now() > subscriptionExpiresAt && document.getElementById('subPopup')) refreshRenewReq(); }, 20000);
+/* tells the notifier (Cloudflare Worker) that a request was saved, so the admin phone rings at once; fire-and-forget, a failure never affects the subscriber (the admin app also has a 5-minute reminder) */
+async function pingAdmin(u){
+  try{ const t = await u.getIdToken(); fetch('https://notify.ejarrent.app/renew', {method:'POST', headers:{Authorization:'Bearer '+t}, keepalive:true}).catch(()=>{}); }catch(e){}
+}
 async function submitRenewRequest(grace){
   if(subSending) return; grace = (grace === true);
   const u = authUser, p = SUBSCRIPTION_PLANS[subPlanIdx] || SUBSCRIPTION_PLANS[0];
@@ -3263,10 +3267,12 @@ async function submitRenewRequest(grace){
       // an hour was already granted: only add the proof, the status is the admin's
       const upd = {updatedAt:now}; if(txn) upd.txn = txn; if(subPay.img) upd.receipt = subPay.img;
       await cloudDb.collection('renewRequests').doc(u.uid).update(upd);
+      pingAdmin(u);
       renewReq = Object.assign({}, renewReq, upd); subPay = {txn:'', img:'', method:'m1'}; toast('وصلنا الإثبات، شكرًا لك');
     } else {
       const d = {plan:p.id, price:p.p, method:'shamcash', txn, receipt:subPay.img||'', email:(renewalEmail()||u.email||'').slice(0,200), status:'pending', createdAt:now, updatedAt:now, grace:grace};
       await cloudDb.collection('renewRequests').doc(u.uid).set(d);
+      pingAdmin(u);
       renewReq = d; subEditing = false; subPay = {txn:'', img:'', method:'m1'};
       toast(grace ? 'وصل طلب الساعة' : 'تم إرسال طلبك');
     }
