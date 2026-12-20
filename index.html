@@ -2140,6 +2140,7 @@ function rndHex(n){ try{ const a = new Uint8Array(n); (window.crypto||window.msC
 function newBookingKey(){ return 'b'+Date.now().toString(36)+rndHex(5); }
 function legacyLocked(){ return !!workspaceUid && !bookingsV2; }
 function stopBookingsListener(){ if(unsubBookings){ unsubBookings(); unsubBookings = null; } }
+const ownDel = new Set();   // bookings THIS device is deleting right now: their echo is not "a change by someone else"
 function startBookingsListener(o){
   if(!cloudDb || !o) return;
   stopBookingsListener();
@@ -2154,7 +2155,7 @@ function startBookingsListener(o){
     } else {
       snap.docChanges().forEach(ch=>{
         const id = ch.doc.id;
-        if(ch.type==='removed'){ if(cloudBk[id]){ delete cloudBk[id]; BOOKINGS = BOOKINGS.filter(b=>b.id!==id); remote++; } return; }
+        if(ch.type==='removed'){ if(cloudBk[id]){ delete cloudBk[id]; BOOKINGS = BOOKINGS.filter(b=>b.id!==id); if(!ownDel.has(id)) remote++; } return; }
         if(ch.doc.metadata && ch.doc.metadata.hasPendingWrites) return;      // our own write, still travelling
         const x = cleanBooking(ch.doc.data()); if(!x) return;
         if(cloudBk[id] && stable(x)===stable(cloudBk[id].doc)) return;         // already known (our own write)
@@ -2208,7 +2209,7 @@ async function pushBookings(){
       jobs.push({id:b.id, op:'update', prev:base.doc, doc:Object.assign({}, core, {createdByUid:base.doc.createdByUid, createdAtMs:base.doc.createdAtMs, rev:(base.doc.rev||0)+1, updatedByUid:uid, updatedAtMs:now})});
     }
   });
-  Object.keys(cloudBk).forEach(id=>{ if(!seen.has(id)) jobs.push({id, op:'delete', prev:cloudBk[id].doc, doc:null}); });
+  Object.keys(cloudBk).forEach(id=>{ if(!seen.has(id)){ jobs.push({id, op:'delete', prev:cloudBk[id].doc, doc:null}); ownDel.add(id); setTimeout(()=>ownDel.delete(id), 30000); } });
   if(!jobs.length) return true;
   let denied = false, failed = false, quotaHit = '';
   for(let i=0;i<jobs.length;i+=15){
@@ -2664,8 +2665,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '0.9.12';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 69;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '0.9.13';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 70;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
