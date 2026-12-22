@@ -1788,7 +1788,7 @@ function startCloudListener(uid){
       applyCloudData(data);
       saveStateLocalOnly();
       if(!isOwnEcho){
-        toast(`تحديث جديد من ${data.updatedBy||'مستخدم آخر'}`);
+        noteRemote(data.updatedBy);
       }
       syncStatus = 'synced';
       render();
@@ -2141,6 +2141,14 @@ function newBookingKey(){ return 'b'+Date.now().toString(36)+rndHex(5); }
 function legacyLocked(){ return !!workspaceUid && !bookingsV2; }
 function stopBookingsListener(){ if(unsubBookings){ unsubBookings(); unsubBookings = null; } }
 const ownDel = new Set();   // bookings THIS device is deleting right now: their echo is not "a change by someone else"
+/* One notice per remote change: the bookings listener and the office-document listener both see the same change.
+   Collect for a moment, then show a single toast that carries the person's name (never an e-mail address); no name -> "another user". */
+let remoteNote = null;
+function noteRemote(name){
+  let n = String(name||'').trim(); if(n.indexOf('@')>=0) n = '';
+  if(!remoteNote){ remoteNote = {name:n, t:setTimeout(()=>{ const nm = remoteNote ? remoteNote.name : ''; remoteNote = null; toast('تحديث جديد من '+(nm||'مستخدم آخر')); }, 900)}; }
+  else if(n && !remoteNote.name) remoteNote.name = n;
+}
 function startBookingsListener(o){
   if(!cloudDb || !o) return;
   stopBookingsListener();
@@ -2166,7 +2174,7 @@ function startBookingsListener(o){
       });
     }
     saveStateLocalOnly();
-    if(remote) toast('تحديث جديد من '+(who||'مستخدم آخر'));
+    if(remote) noteRemote(who);
     syncStatus = (snap.metadata && snap.metadata.fromCache) ? (navigator.onLine===false ? 'offline' : 'syncing') : 'synced';
     render();
   }, (err)=>{ syncStatus='error'; refreshSyncBadge(); if(workspaceUid && err && err.code==='permission-denied') recheckMembership(); });
@@ -2571,7 +2579,7 @@ function subscriptionPlansHtml(coll){
 }
 const CONTACT_EMAIL = 'support@ejarrent.app';   // support mailbox (leave '' to hide every e-mail button)
 const SITE_URL = 'https://ejarrent.app';
-const APK_URL = 'https://ejarrent.app/get.html';
+const DOWNLOAD_URL = 'https://dl.ejarrent.app/';   /* Cloudflare Worker download page (works inside Syria) */
 const CONTACT_WHATSAPP = '963942010040'; // e.g. '9639xxxxxxxx' (no +, no leading 0) — leave '' to hide the WhatsApp button
 const PLAY_STORE_URL = ''; // fill in once published on Google Play, e.g. 'https://play.google.com/store/apps/details?id=...'
 const OWNER_UNLOCK_PREFIX = 'ejar_owner_unlocked_';
@@ -2665,8 +2673,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '0.9.13';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 70;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '0.9.14';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 71;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
@@ -7342,7 +7350,7 @@ function checkUpdateGate(){
   const msg = (c.message && c.message.trim()!==tr('يجب تحديث التطبيق')) ? c.message : tr('صدر إصدار جديد فيه تحسينات مهمة. حدّث التطبيق للمتابعة؛ بياناتك محفوظة ولن تضيع.');
   const sup = supportHref();
   const waH = CONTACT_WHATSAPP ? 'https://wa.me/'+CONTACT_WHATSAPP+'?text='+encodeURIComponent(tr('السلام عليكم،')+'\n'+tr('أحتاج رابط تحديث EjarRent.')) : '';
-  const dlUrl = url || APK_URL;
+  const dlUrl = url || DOWNLOAD_URL;   /* the admin app (Update lock > update link) overrides it for everyone without a rebuild */
   const gateBtn = (k,h,t)=> h ? '<a data-gate="'+k+'" href="'+escHtml(h)+'"'+(/^https:/i.test(h)?' target="_blank" rel="noopener"':'')+' style="display:block;padding:13px 12px;border-radius:14px;background:linear-gradient(145deg,#e8cf7a,#b8921f);color:#241a06;font-weight:800;text-decoration:none;font-size:15px;box-shadow:0 3px 10px #b8921f55">'+escHtml(t)+'</a>' : '';
   o.innerHTML = '<div style="min-height:100%;display:flex;flex-direction:column;align-items:center">'
     + '<div style="width:100%;box-sizing:border-box;background:linear-gradient(160deg,#0b1630,#1b2d5c);border-radius:0 0 40px 40px;padding:calc(34px + var(--ej-sat)) 20px 74px;color:#ffffff">'
