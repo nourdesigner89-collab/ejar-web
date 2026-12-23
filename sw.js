@@ -1,7 +1,7 @@
 // Service worker for اجار — enables offline use.
 // Strategy: cache-first with background refresh (stale-while-revalidate),
 // so the app shell, icons, and fonts work without internet after the first visit.
-const CACHE_NAME = 'ejar-cache-v14';
+const CACHE_NAME = 'ejar-cache-v15';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -30,6 +30,9 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  // Only our own files and the fonts are cached. Firebase / Google / notify requests go straight to the network (a failed one must not turn into an empty response).
+  const u = new URL(event.request.url);
+  if (u.origin !== self.location.origin && u.hostname !== 'fonts.googleapis.com' && u.hostname !== 'fonts.gstatic.com') return;
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
@@ -41,7 +44,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(() => cached || Response.error());
 
       return cached || networkFetch;
     })
