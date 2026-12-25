@@ -2689,8 +2689,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '1.0.1';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 74;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '1.0.2';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 75;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
@@ -3782,10 +3782,10 @@ function bindSetPasswordEvents(){
     }
   };
 }
-function knownAcctsHtml(){
-  if(authMode !== 'login') return '';
-  const a = knownAccts(); if(!a.length) return '';
-  return `<div style="margin-bottom:14px;"><div class="hint" style="margin-bottom:6px;">الحسابات التي دخلتَ بها على هذا الجهاز</div>${a.map((x,i)=>`<div style="display:flex; align-items:center; gap:6px; margin-bottom:6px;"><div class="plan-acct" data-acct="${i}" role="button" style="flex:1; min-width:0; cursor:pointer; background:var(--surface-2); border:1px solid var(--line); border-radius:12px; padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px;"><span dir="ltr" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px;">${escHtml(x.e)}</span><span class="hint" style="margin:0; font-size:11px; flex:none;">${x.g ? 'Google' : tr('كلمة مرور')}</span></div><div data-acctx="${i}" role="button" aria-label="${tr('إزالة من القائمة')}" style="flex:none; width:34px; height:34px; display:flex; align-items:center; justify-content:center; cursor:pointer; opacity:.6; font-size:18px;">×</div></div>`).join('')}</div>`;
+function acctDropHtml(q){
+  q = String(q||'').trim().toLowerCase();
+  const a = knownAccts().filter(x=>!q || x.e.indexOf(q) > -1); if(!a.length) return '';
+  return a.map(x=>`<div style="display:flex; align-items:center; gap:6px; border-bottom:1px solid var(--line);"><div data-acct="${escHtml(x.e)}" role="button" style="flex:1; min-width:0; cursor:pointer; padding:11px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px;"><span dir="ltr" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px;">${escHtml(x.e)}</span><span class="hint" style="margin:0; font-size:11px; flex:none;">${x.g ? 'Google' : tr('كلمة مرور')}</span></div><div data-acctx="${escHtml(x.e)}" role="button" aria-label="${tr('إزالة من القائمة')}" style="flex:none; width:36px; height:36px; display:flex; align-items:center; justify-content:center; cursor:pointer; opacity:.6; font-size:18px;">×</div></div>`).join('');
 }
 function screenAuth(){
   return `
@@ -3798,10 +3798,9 @@ function screenAuth(){
       <div class="seg ${authMode==='login'?'active':''}" data-authmode="login">دخول</div>
       <div class="seg ${authMode==='signup'?'active':''}" data-authmode="signup">حساب جديد</div>
     </div>
-    ${knownAcctsHtml()}
     ${googleAvailable()?`<button class="big-btn ghost" id="googleBtn" style="display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:6px;"><svg width="20" height="20" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 6.9-10.1 6.9-17.5z"/><path fill="#FBBC05" d="M10.5 28.7a14.5 14.5 0 010-9.4l-7.9-6.1a24 24 0 000 21.6l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg><span>المتابعة بحساب جوجل</span></button>
     <div class="hint" style="text-align:center;margin:8px 0 14px;">— أو بالبريد وكلمة المرور —</div>`:''}
-    <div class="field"><label>البريد الإلكتروني</label><input type="email" id="authEmail" value="${escHtml(authLastEmail)}" placeholder="example@email.com" autocomplete="username"></div>
+    <div class="field" style="position:relative;"><label>البريد الإلكتروني</label><input type="email" id="authEmail" value="${escHtml(authLastEmail)}" placeholder="example@email.com" autocomplete="off">${authMode==='login' ? '<div id="acctDrop" style="display:none; position:absolute; left:0; right:0; top:100%; z-index:30; background:var(--surface); border:1px solid var(--gold-soft); border-radius:12px; box-shadow:0 12px 30px rgba(0,0,0,.5); overflow:hidden; max-height:240px; overflow-y:auto;"></div>' : ''}</div>
         <div class="field"><label>كلمة المرور</label><input type="password" id="authPassword" placeholder="8 أحرف على الأقل" autocomplete="${authMode==='login'?'current-password':'new-password'}"></div>
     ${authMode==='signup'?`<div class="field"><label>تأكيد كلمة المرور</label><input type="password" id="authPassword2" placeholder="أعد كتابة كلمة المرور" autocomplete="new-password"><div class="hint" id="authPwMatch" style="margin-top:6px;min-height:18px;"></div></div>`:''}
     ${authMode==='signup'?`<div class="segmented" style="margin-bottom:16px;">
@@ -3854,12 +3853,6 @@ function bindAuthEvents(){
   document.querySelectorAll('[data-authmode]').forEach(el=>{
     el.onclick = ()=>{ authMode = el.dataset.authmode; authError=''; render(); };
   });
-  document.querySelectorAll('[data-acct]').forEach(el=>{ el.onclick = ()=>{
-    const x = knownAccts()[+el.dataset.acct]; if(!x) return;
-    if(x.g && googleAvailable()){ googleSignIn(null, ''); return; }
-    authLastEmail = x.e; authError = ''; render(); setTimeout(()=>{ const pw = document.getElementById('authPassword'); if(pw) pw.focus(); }, 50);
-  }; });
-  document.querySelectorAll('[data-acctx]').forEach(el=>{ el.onclick = ()=>{ const x = knownAccts()[+el.dataset.acctx]; if(x){ forgetAcct(x.e); render(); } }; });
   const gBtn = document.getElementById('googleBtn');
   if(gBtn) gBtn.onclick = ()=>{ const invEl = document.getElementById('authInvite'), nameEl = document.getElementById('authMemberName'); googleSignIn(invEl?invEl.value.trim():null, nameEl?nameEl.value.trim():''); };
   const submitBtn = document.getElementById('authSubmitBtn');
@@ -3896,7 +3889,22 @@ function bindAuthEvents(){
   if(forgotLink) forgotLink.onclick = ()=>{
     openModal({type:'resetPw', email: document.getElementById('authEmail').value.trim(), sent:false});
   };
-  const emailEl = document.getElementById('authEmail');
+  const emailEl = document.getElementById('authEmail'), dropEl = document.getElementById('acctDrop');
+  if(emailEl && dropEl){
+    const showDrop = ()=>{ const h = acctDropHtml(emailEl.value); dropEl.innerHTML = h; dropEl.style.display = h ? 'block' : 'none'; };
+    const hideDrop = ()=>{ dropEl.style.display = 'none'; };
+    emailEl.addEventListener('focus', showDrop); emailEl.addEventListener('click', showDrop); emailEl.addEventListener('input', showDrop);
+    emailEl.addEventListener('blur', ()=>setTimeout(hideDrop, 200));
+    dropEl.addEventListener('mousedown', e=>e.preventDefault());
+    dropEl.addEventListener('click', e=>{
+      const x = e.target.closest && e.target.closest('[data-acctx]');
+      if(x){ forgetAcct(x.dataset.acctx); showDrop(); return; }
+      const c = e.target.closest && e.target.closest('[data-acct]'); if(!c) return;
+      emailEl.value = c.dataset.acct; authLastEmail = c.dataset.acct; authError = '';
+      hideDrop(); emailEl.dispatchEvent(new Event('input')); hideDrop();
+      const pw = document.getElementById('authPassword'); if(pw) pw.focus();
+    });
+  }
   if(emailEl && authMode==='login'){
     const upd = bindLockTicker('login', ()=>emailEl.value, 'lockMsg', 'authSubmitBtn');
     emailEl.addEventListener('input', upd);
