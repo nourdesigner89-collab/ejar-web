@@ -306,6 +306,8 @@ window.EJAR_LANG=l;var h=document.documentElement;h.lang=l;h.dir=(l==='en')?'ltr
   .day.prelim{background:linear-gradient(160deg,#f0a54e,var(--orange)); color:#301a02;}
   .day.settled{background:linear-gradient(160deg,#659fcc,var(--blue)); color:#071626;}
   .day.cancelled{background:linear-gradient(160deg,#f5df70,#dfb414); color:#2e2400;}
+  .big-btn.warn{background:linear-gradient(145deg,#f5df70,#dfb414); color:#2e2400;}
+  .day .cx-dot{position:absolute; top:3px; right:3px; width:9px; height:9px; border-radius:50%; background:#f2d34a; box-shadow:0 0 0 1.5px #0f1116; z-index:2;}
   .big-btn.yellowish{background:rgba(233,197,58,.14); border:1px solid rgba(233,197,58,.55); color:#e9c53a;}
   .svc-row{border:1px solid var(--line); border-radius:14px; padding:10px; margin-bottom:10px; background:var(--surface-2);}
   .svc-row.off{opacity:.55;}
@@ -2304,14 +2306,14 @@ async function pushBookings(){
         }
       }catch(e){
         if(e && e.code==='permission-denied'){            // the server refused: undo this change locally
-          denied = true; window.__denyInfo = j.op;
+          denied = true; window.__denyInfo = j.op; window.__denySvc = !!(j.doc && Array.isArray(j.doc.svc) && j.doc.svc.length);
           if(j.op==='create') BOOKINGS = BOOKINGS.filter(x=>x.id!==j.id);
           else { const k = BOOKINGS.findIndex(x=>x.id===j.id), old = cleanBooking(JSON.parse(JSON.stringify(j.prev))) || JSON.parse(JSON.stringify(j.prev)); if(k>=0) BOOKINGS[k] = old; else BOOKINGS.push(old); }
         } else failed = true;
       }
     }));
   }
-  if(denied){ saveStateLocalOnly(); toast(quotaHit==='update' ? 'بلغت الحد اليومي للتعديلات. حاول غدًا' : quotaHit ? (workspaceUid ? 'بلغت الحد اليومي للحجوزات الجديدة. حاول غدًا أو اطلب من المالك' : 'بلغت الحد اليومي للحجوزات الجديدة. حاول غدًا') : (window.__denyInfo==='update' && (!workspaceUid || userRole==='manager' || userRole==='assistant') ? 'لم يُحفظ التعديل: قد يكون الحجز تغيّر من جهاز آخر. تحقق من آخر نسخة ثم أعد المحاولة' : 'ليست لديك صلاحية لهذا الإجراء') + diagTag()); render(); if(workspaceUid && !quotaHit) recheckMembership(); }
+  if(denied){ saveStateLocalOnly(); toast(window.__denySvc && !quotaHit ? 'رفض الخادم حفظ الحجز مع الخدمات. حاول بدون الخدمات وراسل المطوّر' : quotaHit==='update' ? 'بلغت الحد اليومي للتعديلات. حاول غدًا' : quotaHit ? (workspaceUid ? 'بلغت الحد اليومي للحجوزات الجديدة. حاول غدًا أو اطلب من المالك' : 'بلغت الحد اليومي للحجوزات الجديدة. حاول غدًا') : (window.__denyInfo==='update' && (!workspaceUid || userRole==='manager' || userRole==='assistant') ? 'لم يُحفظ التعديل: قد يكون الحجز تغيّر من جهاز آخر. تحقق من آخر نسخة ثم أعد المحاولة' : 'ليست لديك صلاحية لهذا الإجراء') + diagTag()); render(); if(workspaceUid && !quotaHit) recheckMembership(); }
   if(failed){ clearTimeout(bkRetryTimer); bkRetryTimer = setTimeout(scheduleCloudSync, 20000); }
   return !failed;
 }
@@ -2738,7 +2740,7 @@ function suggestMail(email){ const m = String(email||'').trim().toLowerCase().ma
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
 const APP_BUILD = '1.0.3';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 76;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const BUILD_NUM = 77;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
@@ -4215,8 +4217,9 @@ function screenUnit(){
     const isToday = date===todayStr();
     const tag = st==='rented'?'مؤجر':st==='prelim'?'مبدئي':st==='settled'?'مُسوّى':st==='cancelled'?'ملغى':'';
     const isFullyPaid = b && !isCancelled(b) && grandTotal(b)>0 && (b.deposit||0) >= grandTotal(b);
+    const hadCancel = segs.length>0 && daySegmentsAll(u.id, date).some(x=>isCancelled(x.b));   // an active booking now sits on a day that had a cancelled one
     cells += `<div class="day ${dayCls} ${isToday?'today':''}" data-date="${escHtml(date)}"${dayStyle}>
-      <span>${d}</span>${tag?`<span class="tag">${tag}</span>`:''}${isFullyPaid?`<span class="paid-badge">${icon('check')}</span>`:''}
+      <span>${d}</span>${hadCancel?`<span class="cx-dot"></span>`:''}${tag?`<span class="tag">${tag}</span>`:''}${isFullyPaid?`<span class="paid-badge">${icon('check')}</span>`:''}
     </div>`;
   }
   const bks = bookingsOf(u.id);
@@ -6267,6 +6270,7 @@ function renderModal(){
   else if(m.type==='expense') slot.innerHTML = modalExpenseForm(m);
   else if(m.type==='unitForm') slot.innerHTML = modalUnitForm(m);
   else if(m.type==='confirmDeleteUnit') slot.innerHTML = modalConfirmDeleteUnit(m);
+  else if(m.type==='confirmCancelBk') slot.innerHTML = modalConfirmCancelBk(m);
   else if(m.type==='terms') slot.innerHTML = modalTerms(m);
   else if(m.type==='tenantDetail') slot.innerHTML = modalTenantDetail(m);
   else if(m.type==='remSettings') slot.innerHTML = modalRemSettings(m);
@@ -6833,6 +6837,22 @@ function modalUnitForm(m){
   </div>`;
 }
 
+function modalConfirmCancelBk(m){
+  return `
+  <div class="scrim" id="scrim">
+    <div class="sheet" style="max-height:46%">
+      <div class="grabber"></div>
+      <div class="sheet-head"><h3>إلغاء هذا الحجز؟</h3><div class="icon-btn" id="closeModal">${icon('back')}</div></div>
+      <div class="sheet-body">
+        <div class="hint" style="font-size:13px; line-height:1.7;">تبقى معلومات الحجز محفوظة ويصبح اليوم متاحًا لحجز جديد. يمكنك استرجاعه لاحقًا ما دام وقته فارغًا.</div>
+      </div>
+      <div class="sheet-actions">
+        <button class="big-btn warn" id="confirmCancelBkBtn">✕ نعم، ألغِ الحجز</button>
+        <button class="big-btn ghost" id="keepBkBtn">تراجع</button>
+      </div>
+    </div>
+  </div>`;
+}
 function modalConfirmDeleteUnit(m){
   return `
   <div class="scrim" id="scrim">
@@ -7318,12 +7338,7 @@ function bindModalEvents(){
     const settleBtn = document.getElementById('settleBtn');
     if(settleBtn) settleBtn.onclick = ()=>{ b.settled=true; b.settledBy=getUserName()||null; toast('تمت تسوية اليوم مع المحاسب'); scheduleCloudSync(); closeModal(); renderScreen(); };
     const cancelBkBtn = document.getElementById('cancelBkBtn');
-    if(cancelBkBtn) cancelBkBtn.onclick = ()=>{
-      if(!confirm(tr('إلغاء هذا الحجز؟ تبقى معلوماته محفوظة ويصبح اليوم متاحًا لحجز جديد.'))) return;
-      b.status = 'cancelled'; b.updatedBy = getUserName()||null;
-      nativeChannelsReady = false; try{ scheduleNativeReminders(true); }catch(e){}
-      toast('تم إلغاء الحجز'); scheduleCloudSync(); closeModal(); renderScreen();
-    };
+    if(cancelBkBtn) cancelBkBtn.onclick = ()=> swapModal({type:'confirmCancelBk', bookingId:b.id, day:m.day});
     const restoreBkBtn = document.getElementById('restoreBkBtn');
     if(restoreBkBtn) restoreBkBtn.onclick = ()=>{
       const iv = bkInterval(b);
@@ -7517,6 +7532,16 @@ function bindModalEvents(){
   }
 
   /* ---- delete unit (custom confirm, no native confirm()) ---- */
+  if(m.type==='confirmCancelBk'){
+    const cb = BOOKINGS.find(x=>x.id===m.bookingId);
+    document.getElementById('keepBkBtn').onclick = ()=> swapModal({type:'dayDetail', bookingId:m.bookingId, day:m.day});
+    document.getElementById('confirmCancelBkBtn').onclick = ()=>{
+      if(!cb){ closeModal(); return; }
+      cb.status = 'cancelled'; cb.updatedBy = getUserName()||null;
+      nativeChannelsReady = false; try{ scheduleNativeReminders(true); }catch(e){}
+      toast('تم إلغاء الحجز'); scheduleCloudSync(); closeModal(); renderScreen();
+    };
+  }
   if(m.type==='confirmDeleteUnit'){
     document.getElementById('confirmDeleteUnitBtn').onclick = ()=>{
       BOOKINGS.filter(b=>b.unitId===m.unitId).forEach(b=> photoDeleteForBooking(b.id).catch(()=>{}));
