@@ -615,7 +615,8 @@ window.EJAR_LANG=l;var h=document.documentElement;h.lang=l;h.dir=(l==='en')?'ltr
   .empty-state p{font-size:13px;}
 
   .rv-no{display:inline-block; min-width:22px; padding:1px 6px; margin-inline-end:7px; border-radius:8px; font-size:11px; font-weight:800; text-align:center; background:var(--surface-3); border:1px solid var(--line);}
-  .rv-no.g{color:var(--green);} .rv-no.r{color:#ec8179;}
+  .rv-no.g{color:var(--green);} .rv-no.r{color:#ec8179;} .rv-no.y{color:#e9c53a;}
+  .rv-card.inc.canc{border-inline-start:3px solid #e9c53a;} .rv-amt b.y{color:#e9c53a;}
   .toast{
     position:absolute; bottom:96px; left:50%; transform:translateX(-50%);
     background:var(--surface-3); border:1px solid var(--line); padding:10px 18px; border-radius:100px;
@@ -1725,6 +1726,21 @@ async function pushToCloud(){
         fb.set(wsRef(authUser.uid), payload);
         await fb.commit(); window.__firstOwnerWrite = false;
       } else await wsRef(authUser.uid).set(payload);            // owner: the business document (bookings are separate documents)
+    } else if(memberStatus==='active' && userRole==='staff'){
+      /* staff may only ADD expenses: arrayUnion cannot overwrite or remove anybody else's entry; rules allow nothing else on this document */
+      const pend = (window.__staffNewExp||[]).slice();
+      if(pend.length){
+        try{
+          const ref = wsRef(workspaceUid);
+          await cloudDb.runTransaction(async tx=>{      // re-read the office first: replace/append only the entries this staff member touched, so nobody else's expense is lost
+            const cur = await tx.get(ref); const list = (cur.exists && Array.isArray(cur.data().EXPENSES)) ? cur.data().EXPENSES.slice() : [];
+            pend.forEach(e=>{ const c = cleanExpenses([e])[0], k = list.findIndex(x=>x && x.id===c.id); if(k>=0) list[k] = c; else list.push(c); });
+            tx.update(ref, {EXPENSES: list, updatedAt, updatedBy: payload.updatedBy});
+          });
+          window.__staffNewExp = (window.__staffNewExp||[]).filter(e=>!pend.includes(e));
+        }
+        catch(e3){ window.__officeErr = (e3 && e3.code) || 'err'; syncStatus = 'error'; if(e3 && e3.code==='permission-denied') recheckMembership(); }
+      }
     } else if(memberStatus==='active' && (userRole==='assistant' || userRole==='manager')){
       /* members send only the fields their role may change; Firestore rules enforce the same on the server */
       const core = {UNITS, EXPENSES, unitSeq, idSeq, updatedAt, updatedBy: payload.updatedBy};
@@ -2268,7 +2284,7 @@ function bkAudit(j){
 /* Daily cap on NEW bookings per team member (owner exempt): each create carries a write to backups/{o}/quota/{uid} = {d:UTC day, n, t};
    the server rules require n = previous+1 (same day) or 1 (new day), n <= QUOTA_PER_DAY, t = request time, and b = the id of the ONE booking created in that batch (so a batch cannot smuggle in extra bookings). */
 /* v0.9.6: the owner has caps too (100 new bookings and 150 edits a day), team members 25 and 50. Edits use a second counter, quota-edits/{uid}, with the same shape and the same rules. Numbers must equal quotaMax() / editMax() in the Firestore rules. */
-const QUOTA_PER_DAY = 25, QUOTA_OWNER_PER_DAY = 100, EDITS_PER_DAY = 50, EDITS_OWNER_PER_DAY = 150;
+const QUOTA_PER_DAY = 1000000, QUOTA_OWNER_PER_DAY = 1000000, EDITS_PER_DAY = 1000000, EDITS_OWNER_PER_DAY = 1000000;   // v4.9: no daily limit in practice
 const QCOL = {create:'quota', update:'equota'};
 let quotaPrefs = {create:{form:'inc', off:0}, update:{form:'inc', off:0}};
 function quotaDayNum(off){ const n = new Date(Date.now()+(off||0)*86400000); return n.getUTCFullYear()*10000+(n.getUTCMonth()+1)*100+n.getUTCDate(); }
@@ -2334,7 +2350,7 @@ async function pushBookings(){
         }
       }catch(e){
         if(e && e.code==='permission-denied'){            // the server refused: undo this change locally
-          denied = true; window.__denyInfo = j.op; window.__denySvc = !!(j.doc && Array.isArray(j.doc.svc) && j.doc.svc.length);
+          denied = true; window.__denyInfo = j.op; window.__denySvc = !!(j.doc && Array.isArray(j.doc.svc) && j.doc.svc.length && (j.op==='create' || JSON.stringify(j.doc.svc)!==JSON.stringify((j.prev&&j.prev.svc)||[])));
           if(j.op==='create') BOOKINGS = BOOKINGS.filter(x=>x.id!==j.id);
           else { const k = BOOKINGS.findIndex(x=>x.id===j.id), old = cleanBooking(JSON.parse(JSON.stringify(j.prev))) || JSON.parse(JSON.stringify(j.prev)); if(k>=0) BOOKINGS[k] = old; else BOOKINGS.push(old); }
         } else failed = true;
@@ -2742,9 +2758,38 @@ function becomeOwnerHere(label){
   setOwnerUnlockState(authUser.uid, 'owner');
   registerDevice('manager', label || (DEVICES[getDeviceId()] && DEVICES[getDeviceId()].label) || 'جهاز المالك');
 }
-function canEditBooking(){ return !legacyLocked() && (userRole==='manager' || userRole==='assistant'); }
+
+/* ===== thousands separators in amount fields (class "amt"): the field SHOWS 1,250,000 but .value still returns "1250000" so every reader keeps working ===== */
+(function(){
+  const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+  const AR = '٠١٢٣٤٥٦٧٨٩';
+  const plain = v => String(v==null?'':v).replace(/[٠-٩]/g, c=>AR.indexOf(c)).replace(/٫/g,'.').replace(/[^0-9.]/g,'').replace(/^(\d*\.\d*).*$/, (m,a)=>a.replace(/\.(?=.*\.)/g,''));
+  const fmt = v => { const p = plain(v).split('.'); const ip = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ','); return p.length>1 ? ip+'.'+p[1].slice(0,2) : ip; };
+  function up(el){
+    if(el._amt) return; el._amt = 1;
+    Object.defineProperty(el, 'value', {configurable:true, get(){ return plain(desc.get.call(el)); }, set(v){ desc.set.call(el, fmt(v)); }});
+    desc.set.call(el, fmt(desc.get.call(el)));
+    el.addEventListener('input', ()=>{
+      const raw = desc.get.call(el), pos = el.selectionStart==null ? raw.length : el.selectionStart;
+      const digitsBefore = plain(raw.slice(0,pos)).length + (raw.slice(0,pos).includes('.')?0:0);
+      const f = fmt(raw); if(f===raw) return;
+      desc.set.call(el, f);
+      let n = 0, i = 0; for(; i<f.length && n<digitsBefore; i++){ if(f[i]!==',') n++; }
+      try{ el.setSelectionRange(i,i); }catch(e){}
+    });
+  }
+  window.upgradeAmtFields = ()=>{ document.querySelectorAll('input.amt').forEach(up); };
+  new MutationObserver(window.upgradeAmtFields).observe(document.documentElement, {childList:true, subtree:true});
+  document.addEventListener('focusin', e=>{ if(e.target && e.target.classList && e.target.classList.contains('amt')) up(e.target); }, true);
+})();
+function canEditBooking(){ return !legacyLocked() && (userRole==='manager' || userRole==='assistant' || userRole==='staff'); }   // v1.0.5: staff edit too (never delete)
+function canRefundBk(){ return canEditBooking(); }
+function canEditExpense(){ return userRole==='manager' || userRole==='assistant' || userRole==='staff'; }
+function canAddExpense(){ return isOwnerMode || userRole==='staff'; }
+function staffRevFrom(){ const d=new Date(); d.setDate(d.getDate()-6); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+function revVisibleB(b){ if(userRole!=='staff') return true; return b.date>=staffRevFrom() && b.date<=todayStr(); }   // staff see income of the last 7 days only (all expenses)
 function canDeleteBooking(){ return !legacyLocked() && userRole==='manager'; }
-function canPayBooking(){ return !legacyLocked() && (userRole==='manager' || userRole==='assistant' || userRole==='staff'); }   // staff may record a later payment (never edit or delete)
+function canPayBooking(){ return !legacyLocked() && (userRole==='manager' || userRole==='assistant' || userRole==='staff'); }   // v1.0.5: same people as the booking form
 function canCreateBooking(){ return !legacyLocked() && (userRole==='manager' || userRole==='assistant' || userRole==='staff'); }
 function canManageUsers(){ return userRole==='manager'; }
 function canEditUnitsExpenses(){ return userRole==='manager' || userRole==='assistant'; }
@@ -2768,8 +2813,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '1.0.4';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 78;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '1.0.5';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 79;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
@@ -3124,7 +3169,7 @@ function toast(msg){
 function unitsOf(catId){ return UNITS.filter(u=>u.cat===catId); }
 function unitById(id){ return UNITS.find(u=>u.id===id); }
 function bookingsOf(unitId){ return BOOKINGS.filter(b=>b.unitId===unitId && !isCancelled(b)); }
-function revBookingsOf(unitId){ return BOOKINGS.filter(b=>b.unitId===unitId && (!isCancelled(b) || paidAmt(b)>0)); }   // income view: also a cancelled booking whose deposit was kept   // cancelled bookings keep their data but never count as occupied or as income
+function revBookingsOf(unitId){ return BOOKINGS.filter(b=>b.unitId===unitId && revVisibleB(b) && (!isCancelled(b) || getPays(b).length>0)); }   // income view: also a cancelled booking whose deposit was kept   // cancelled bookings keep their data but never count as occupied or as income
 /* A booking occupies [date+checkin , endDate+checkout]. Old bookings without endDate keep occupying the whole day. */
 function bkInterval(b){
   const s0 = new Date(b.date+'T00:00:00');
@@ -3196,7 +3241,7 @@ function payEntryHtml(d, remain, refund){
   const chips = refund ? '' : (remain>0 ? `<div class="pe-chips"><span class="chip" data-pe-fill="${remain}">المتبقي كاملًا · ${fmtMoney(remain)}</span>${remain>1?`<span class="chip" data-pe-fill="${Math.round(remain/2)}">نصف المتبقي · ${fmtMoney(Math.round(remain/2))}</span>`:''}</div>` : '');
   const notes = refund ? [] : ['عربون','دفعة','تسوية نهائية'];
   return `
-    <div class="field"><label>${refund?'مبلغ الاسترداد':'المبلغ'}</label><input type="number" inputmode="decimal" id="peAmt" class="pe-amt" value="${escHtml(d.a)}" placeholder="0">${chips}</div>
+    <div class="field"><label>${refund?'مبلغ الاسترداد':'المبلغ'}</label><input type="text" inputmode="decimal" id="peAmt" class="pe-amt amt" value="${escHtml(d.a)}" placeholder="0">${chips}</div>
     <div class="field"><label>التاريخ</label><input type="date" id="peDate" value="${escHtml(d.d)}"></div>
     <div class="field"><label>${refund?'طريقة الاسترداد':'طريقة الدفع'}</label><div class="pe-chips" id="peMethods" style="margin-top:0">${payMethodList().map(([k,l])=>`<span class="chip ${d.m===k?'active':''}" data-pe-m="${k}">${l}</span>`).join('')}</div></div>
     <div class="field"><label>ملاحظة (اختياري)</label><input type="text" id="peNote" maxlength="60" value="${escHtml(d.n)}" placeholder="${refund?'استرداد عربون':'مثال: عربون، دفعة ثانية، تسوية نهائية'}">${notes.length?`<div class="pe-chips">${notes.map(n=>`<span class="chip" data-pe-note="${n}">${n}</span>`).join('')}</div>`:''}</div>
@@ -4419,7 +4464,7 @@ function revenueModel(){
   const {conv, rowCur} = G;
   let rows = [];
   bks.forEach(b=>{ const gt = conv(grandTotal(b), b.currency), paid = conv(paidAmt(b), b.currency);
-    rows.push({type:'income', date:b.date, key:b.date+'a', id:b.id, name:b.name||'حجز مبدئي', cur:rowCur(b.currency), amount:gt, paid, remain:gt-paid, settled:!!b.settled, status:dayStatus(b), damage:b.damageFee||0}); });
+    rows.push({type:'income', date:b.date, key:b.date+'a', id:b.id, name:b.name||'حجز مبدئي', cur:rowCur(b.currency), amount:gt, paid, remain:gt-paid, settled:!!b.settled, status:dayStatus(b), damage:b.damageFee||0, canc:isCancelled(b)}); });
   exps.forEach(e=>{ const a = conv(e.amount||0, e.currency);
     rows.push({type:'expense', date:e.date, key:e.date+'b', id:e.id, name:e.desc||'', cur:rowCur(e.currency), amount:a, paid:0, remain:0, settled:false, status:'expense', damage:0}); });
   rows.sort((a,b)=> a.key.localeCompare(b.key));
@@ -4429,6 +4474,7 @@ function revenueModel(){
 }
 function revStatusText(r){
   if(r.type==='expense') return 'مصروف';
+  if(r.canc) return r.paid>0 ? 'ملغى · عربون محتفظ به' : 'ملغى · استُرد العربون';
   return r.settled ? 'مُسوّى' : (r.status==='rented' ? 'مؤجر' : 'حجز مبدئي');
 }
 function screenRevenue(){
@@ -4441,18 +4487,18 @@ function screenRevenue(){
     const ym = r.date.slice(0,7); let head = '';
     if(ym!==lastMonth){ lastMonth = ym; head = `<div class="rv-month">${MONTH_NAMES_AR[+r.date.slice(5,7)-1]} ${r.date.slice(0,4)}</div>`; }
     const sym = CUR_SHORT[r.cur];
-    const inc = r.type==='income';
-    const actions = inc
+    const inc = r.type==='income', canc = inc && r.canc;
+    const actions = canc ? '' : inc
       ? (owner ? (r.settled
           ? `<span class="pill settled">مُسوّى مع المحاسب</span><span class="rv-link" data-unsettle="${escHtml(r.id)}">تراجع</span>`
           : `<button class="rv-settle" data-settle="${escHtml(r.id)}">${icon('check')} تسكير مع المحاسب</button>`)
         : (r.settled ? `<span class="pill settled">مُسوّى</span>` : ''))
-      : (canEditUnitsExpenses() ? `<div class="rv-ic"><div class="mini-icon-btn" data-edit-expense="${escHtml(r.id)}" title="تعديل">${icon('edit')}</div>${canDeleteUnitsExpenses() ? `<div class="mini-icon-btn danger" data-del-expense="${escHtml(r.id)}" title="حذف">${icon('trash')}</div>` : ''}</div>` : '');
-    return head + `<div class="rv-card ${inc?'inc':'exp'}" ${inc?`data-open-booking="${escHtml(r.id)}"`:''}>
+      : (canEditExpense() ? `<div class="rv-ic"><div class="mini-icon-btn" data-edit-expense="${escHtml(r.id)}" title="تعديل">${icon('edit')}</div>${canDeleteUnitsExpenses() ? `<div class="mini-icon-btn danger" data-del-expense="${escHtml(r.id)}" title="حذف">${icon('trash')}</div>` : ''}</div>` : '');
+    return head + `<div class="rv-card ${inc?'inc':'exp'}${canc?' canc':''}" ${inc?`data-open-booking="${escHtml(r.id)}"`:''}>
       <div class="rv-top">
         <div class="rv-date"><b>${weekdayName(r.date)}</b><span>${r.date.slice(5).split('-').reverse().join('/')}</span></div>
-        <div class="rv-main"><div class="rv-n"><span class="rv-no ${inc?'g':'r'}" dir="ltr">${no}</span>${escHtml(r.name)}</div><div class="rv-s">${revStatusText(r)}${inc && r.damage?` · ${tr('تعويض')} ${fmtMoney(r.damage)}`:''}${inc ? ` · ${tr('الإجمالي')} ${fmtMoney(r.amount)} ${sym}`:''}</div></div>
-        <div class="rv-amt"><b class="${inc?'g':'r'}"><span dir="ltr">${inc?'+'+fmtMoney(r.paid):'−'+fmtMoney(r.amount)}</span> ${sym}</b>${inc ? `<span class="rv-rem ${r.remain>0?'':'zero'}">${tr('المتبقي')} <span dir="ltr">${fmtMoney(r.remain)}</span> ${sym}</span>`:''}<small>${tr('الرصيد')} <span dir="ltr">${fmtMoney(r.bal)}</span> ${sym}</small></div>
+        <div class="rv-main"><div class="rv-n"><span class="rv-no ${canc?'y':inc?'g':'r'}" dir="ltr">${no}</span>${escHtml(r.name)}</div><div class="rv-s">${revStatusText(r)}${inc && r.damage?` · ${tr('تعويض')} ${fmtMoney(r.damage)}`:''}${inc ? ` · ${tr('الإجمالي')} ${fmtMoney(r.amount)} ${sym}`:''}</div></div>
+        <div class="rv-amt"><b class="${canc?'y':inc?'g':'r'}"><span dir="ltr">${inc?'+'+fmtMoney(r.paid):'−'+fmtMoney(r.amount)}</span> ${sym}</b>${inc ? `<span class="rv-rem ${r.remain>0?'':'zero'}">${tr('المتبقي')} <span dir="ltr">${fmtMoney(r.remain)}</span> ${sym}</span>`:''}<small>${tr('الرصيد')} <span dir="ltr">${fmtMoney(r.bal)}</span> ${sym}</small></div>
       </div>
       ${actions?`<div class="rv-act">${actions}</div>`:''}
     </div>`;
@@ -4475,10 +4521,11 @@ function screenRevenue(){
     ${[['all','الكل'],['week','أسبوعي'],['month','شهري']].map(([k,l])=>`<div class="chip ${mode===k?'active':''}" data-mode="${escHtml(k)}">${l}</div>`).join('')}
   </div>
   ${mode!=='all' ? `<div class="month-nav" style="margin:6px 0 12px;"><div class="marrow" id="prevPeriod">${icon('arrowR')}</div><div class="mtitle" style="font-size:15px">${m.periodText}</div><div class="marrow" id="nextPeriod">${icon('arrowL')}</div></div>` : ''}
+  ${userRole==='staff' ? `<div class="hint" style="text-align:center;margin:2px 0 8px">تظهر لك إيرادات آخر 7 أيام فقط، والمصاريف كاملة</div>` : ''}
   ${totals}
-  ${isOwnerMode ? `<button class="big-btn ghost" id="addExpenseBtn" style="margin-top:12px">${icon('plus')} إضافة مصروف</button>` : ''}
+  ${canAddExpense() ? `<button class="big-btn ghost" id="addExpenseBtn" style="margin-top:12px">${icon('plus')} إضافة مصروف</button>` : ''}
   ${rows.length ? cards : `<div class="empty-state">${icon('note')}<p>${tr('لا توجد حركات مسجّلة')}${mode!=='all'?' '+tr('في هذه الفترة'):' '+tr('بعد')}</p></div>`}
-  ${isOwnerMode && rows.length ? `<button class="big-btn ghost" id="addExpenseBtn2">${icon('plus')} إضافة مصروف</button>` : ''}
+  ${canAddExpense() && rows.length ? `<button class="big-btn ghost" id="addExpenseBtn2">${icon('plus')} إضافة مصروف</button>` : ''}
   `;
 }
 
@@ -4535,7 +4582,7 @@ async function renderRevenueReportPages(){
     x.fillStyle='#222'; x.font='700 22px '+FONT; x.fillText(T(weekdayName(r.date)), colPos[0]+dir*10, y+22);
     x.fillStyle='#777'; x.font='400 20px '+FONT; x.fillText(fmtDMY(r.date).slice(0,5), colPos[0]+dir*10, y+46);
     x.fillStyle='#222'; x.fillText(fit(r.name, cols[1]-20, '400 24px '+FONT), colPos[1]+dir*10, y+RH/2);
-    x.font='700 24px '+FONT; x.fillStyle = inc?'#1f8a5c':'#c23f36'; x.fillText((inc?'+':'−')+fmtMoney(r.amount)+' '+sym, colPos[2]+dir*10, y+RH/2);
+    x.font='700 24px '+FONT; x.fillStyle = (inc&&r.canc)?'#b8860b':inc?'#1f8a5c':'#c23f36'; x.fillText((inc?'+':'−')+fmtMoney(r.amount)+' '+sym, colPos[2]+dir*10, y+RH/2);
     x.font='400 22px '+FONT; x.fillStyle='#333'; if(inc) x.fillText(fmtMoney(r.paid), colPos[3]+dir*10, y+RH/2);
     x.fillStyle = (inc&&r.remain>0)?'#c23f36':'#777'; if(inc) x.fillText(fmtMoney(r.remain), colPos[4]+dir*10, y+RH/2);
     x.fillStyle='#555'; x.font='400 20px '+FONT; x.fillText(T(revStatusText(r)), colPos[5]+dir*10, y+RH/2);
@@ -4620,7 +4667,7 @@ function bindRevenueReport(){
 }
 
 function screenGeneralRevenue(){
-  const allB = BOOKINGS.filter(b=>unitById(b.unitId) && (!isCancelled(b) || paidAmt(b)>0)), allE = EXPENSES.filter(e=>unitById(e.unitId));
+  const allB = BOOKINGS.filter(b=>unitById(b.unitId) && revVisibleB(b) && (!isCancelled(b) || getPays(b).length>0)), allE = EXPENSES.filter(e=>unitById(e.unitId));
   const {merged, groups, sums, conv, rowCur} = revGroups(allB, allE);
   const netFor = (bks, exps, c)=>
     bks.filter(b=>rowCur(b.currency)===c).reduce((t,b)=>t+conv(grandTotal(b),b.currency),0)
@@ -5116,7 +5163,7 @@ function settingsTabCurrency(){
   </div>
   <div class="section-title" style="margin-top:0">سعر الصرف</div>
   <div class="hint" style="line-height:1.8; margin-bottom:10px;">كم ليرة سورية يساوي الدولار الواحد؟ يُستخدم فقط عند دمج العملتين.</div>
-  <div class="field"><input type="number" id="exchangeRateInput" value="${escHtml(rate)}" placeholder="مثال: 10000"></div>
+  <div class="field"><input type="text" inputmode="decimal" class="amt" id="exchangeRateInput" value="${escHtml(rate)}" placeholder="مثال: 10000"></div>
   <button class="big-btn ghost" id="saveExchangeRateBtn" style="margin-top:6px;">${icon('check')} حفظ سعر الصرف</button>
   `;
 }
@@ -5345,7 +5392,7 @@ function bindScreenEvents(){
     };
   });
   document.querySelectorAll('[data-edit-expense]').forEach(el=>{
-    el.onclick = ()=>{ if(!canEditUnitsExpenses()) return; openExpenseForm(state.unitId, el.dataset.editExpense); };
+    el.onclick = ()=>{ if(!canEditExpense()) return; openExpenseForm(state.unitId, el.dataset.editExpense); };
   });
   document.querySelectorAll('[data-del-expense]').forEach(el=>{
     el.onclick = ()=>{ if(!canDeleteUnitsExpenses()){ toast('الحذف للمدير فقط'); return; } deleteExpense(el.dataset.delExpense); };
@@ -6473,7 +6520,7 @@ function modalBookingForm(m){
             <div class="seg ${(m.currency||'SYP')==='USD'?'active':''}" data-currency="USD">دولار</div>
           </div>
         </div>
-        <div class="field"><label>سعر الإيجار</label><input type="number" inputmode="decimal" id="fTotal" value="${escHtml(m.total)}" placeholder="0"></div>
+        <div class="field"><label>سعر الإيجار</label><input type="text" inputmode="decimal" class="amt" id="fTotal" value="${escHtml(m.total)}" placeholder="0"></div>
         <div class="field" id="svcBox">
           <label>خدمات إضافية</label>
           <div id="svcChips"></div>
@@ -6483,7 +6530,7 @@ function modalBookingForm(m){
         </div>
         <div class="field">
           <label>تعويض أضرار (إن وجد)</label>
-          <input type="number" id="fDamage" value="${m.damageFee||''}" placeholder="0 — كسر أو تلف يتحمّله المستأجر">
+          <input type="text" inputmode="decimal" class="amt" id="fDamage" value="${m.damageFee||''}" placeholder="0 — كسر أو تلف يتحمّله المستأجر">
           <div class="hint" style="margin-top:5px;">يُضاف تلقائيًا إلى الإجمالي المطلوب، ولا يؤثر في سعر الإيجار الأساسي</div>
         </div>
         <div class="pay-sec"><span>ملخص الحساب</span></div>
@@ -6779,7 +6826,7 @@ function modalDayDetail(m){
           <div class="pay-btns">
             ${(!cancelled && canPayBooking() && !b.settled) ? `<button class="big-btn ghost" id="payNewBtn">${icon('plus')} دفعة جديدة</button>` : ''}
             ${(!cancelled && canPayBooking() && !b.settled && remainingAmt(b)>0) ? `<button class="big-btn green" id="payAllBtn">سدّد المتبقي كاملًا</button>` : ''}
-            ${(cancelled && paidAmt(b)>0 && canEditBooking()) ? `<button class="big-btn warn" id="refundBtn">استرداد العربون</button>` : ''}
+            ${(cancelled && paidAmt(b)>0 && canRefundBk()) ? `<button class="big-btn warn" id="refundBtn">استرداد العربون</button>` : ''}
           </div>
           ${cancelled && paidAmt(b)>0 ? `<div class="hint" style="margin-top:8px">العربون محتفظ به ويظهر في الإيرادات. عند الاسترداد يُحذف من الإيرادات وتبقى تفاصيل الحجز.</div>` : ''}
         </div>
@@ -6890,7 +6937,7 @@ function modalExpenseForm(m){
           <div class="tap-field" id="pickExpDate">${icon('calendar')}<span>${m.date.split('-').reverse().join('/')}</span></div>
         </div>
         <div class="field"><label>البيان</label><input type="text" id="expDesc" value="${escHtml(m.desc)}" placeholder="مثال: صيانة، تنظيف..."></div>
-        <div class="field"><label>المبلغ</label><input type="number" id="expAmount" value="${escHtml(m.amount)}" placeholder="0"></div>
+        <div class="field"><label>المبلغ</label><input type="text" inputmode="decimal" class="amt" id="expAmount" value="${escHtml(m.amount)}" placeholder="0"></div>
         <div class="field">
           <label>العملة</label>
           <div class="segmented">
@@ -7146,7 +7193,7 @@ function bindModalEvents(){
           <button type="button" class="svc-x" data-svc-del="${i}" aria-label="${tr('حذف الخدمة')}">×</button></div>
         <div class="svc-bot">
           <label><span>${tr('عدد الأشخاص')}</span><input type="number" inputmode="numeric" min="0" data-svc-f="q" data-i="${i}" value="${s.q===undefined||s.q===''||s.q===null?'':escHtml(s.q)}" placeholder="1"></label>
-          <label><span>${tr('سعر الشخص')}</span><input type="number" inputmode="decimal" min="0" data-svc-f="p" data-i="${i}" value="${s.p===undefined||s.p===''||s.p===null?'':escHtml(s.p)}" placeholder="0"></label>
+          <label><span>${tr('سعر الشخص')}</span><input type="text" inputmode="decimal" class="amt" data-svc-f="p" data-i="${i}" value="${s.p===undefined||s.p===''||s.p===null?'':escHtml(s.p)}" placeholder="0"></label>
           <div class="svc-t"><span>${tr('الإجمالي')}</span><b id="svcT${i}">${fmtMoney(svcLine(s))}</b></div></div>
         <label class="svc-keep"><input type="checkbox" data-svc-keep="${i}" ${s.keep?'checked':''}> ${tr('حفظ هذه الخدمة للحجوزات القادمة')}</label>
       </div>`;
@@ -7631,9 +7678,12 @@ function bindModalEvents(){
       if(m.editId){
         const e = EXPENSES.find(x=>x.id===m.editId);
         Object.assign(e, {date:m.date, desc, amount, currency});
+        if(userRole==='staff' && workspaceUid){ const q = (window.__staffNewExp = window.__staffNewExp||[]); const k = q.findIndex(x=>x.id===e.id); if(k>=0) q[k]=e; else q.push(e); }
         toast('تم تحديث المصروف');
       } else {
-        EXPENSES.push({id:'e'+(idSeq++), unitId:m.unitId, date:m.date, desc, amount, currency});
+        const ne = {id: (userRole==='staff' ? 'e'+Date.now().toString(36)+rndHex(4) : 'e'+(idSeq++)), unitId:m.unitId, date:m.date, desc, amount, currency};
+        EXPENSES.push(ne);
+        if(userRole==='staff' && workspaceUid){ (window.__staffNewExp = window.__staffNewExp||[]).push(ne); }
         toast('تمت إضافة المصروف');
       }
       closeModal(); scheduleCloudSync(); renderScreen();
@@ -7699,7 +7749,7 @@ function bindModalEvents(){
         const e = payFromDraft(m.draft, m.refund ? -1 : 1); if(!e){ toast('اكتب المبلغ'); return; }
         if(m.refund && -e.a > paid){ toast('مبلغ الاسترداد أكبر من المدفوع'); return; }
         if(!m.refund && !canPayBooking()){ toast('ليس لديك صلاحية'); return; }
-        if(m.refund && !canEditBooking()){ toast('ليس لديك صلاحية'); return; }
+        if(m.refund && !canRefundBk()){ toast('ليس لديك صلاحية'); return; }
         if(getPays(pb).length>=40){ toast('وصلت للحد الأقصى (40 دفعة)'); return; }
         setPays(pb, getPays(pb).concat([e])); pb.updatedBy = getUserName()||null;
         toast(m.refund ? 'تم الاسترداد' : 'تم تسجيل الدفعة'); scheduleCloudSync(); swapModal({type:'dayDetail', bookingId:pb.id, day:m.day}); renderScreen();
