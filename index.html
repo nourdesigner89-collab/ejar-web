@@ -384,6 +384,11 @@ window.EJAR_LANG=l;var h=document.documentElement;h.lang=l;h.dir=(l==='en')?'ltr
   .rv-tg{display:flex; gap:8px;} .rv-tg>div{flex:1;} .rv-tg span{display:block; font-size:10.5px; color:var(--cream-dim); font-weight:700;}
   .rv-tg b{font-family:'Cairo'; font-size:17px; font-weight:800;} .rv-tg b.g,.g{color:var(--green);} .r{color:#ec8179;} .y{color:var(--gold-soft);}
   .rv-tg2{display:flex; justify-content:space-between; gap:8px; margin-top:8px; font-size:11.5px; color:var(--cream-dim);} .rv-tg2 b{color:var(--cream);}
+  .rv-c{padding:14px;} .rc-top{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;} .rc-cur{font-size:13px;font-weight:800;color:var(--gold-soft);} .rc-l{font-size:12px;color:var(--cream-dim);font-weight:700;margin-top:2px;}
+  .rc-box{white-space:nowrap;} .rc-box b{font-family:'Cairo';font-size:32px;font-weight:800;color:#5fd09b;line-height:1.2;} .rc-box b.r{color:#ec8179;} .rc-box span{font-size:12px;color:var(--gold-soft);font-weight:700;margin-inline-start:4px;}
+  .rc-bar{height:16px;border-radius:9px;background:var(--surface-3);margin:12px 0 7px;display:flex;overflow:hidden;} .rc-bar i{display:block;height:100%;} .rc-bar .p{background:var(--green);} .rc-bar .q{background:var(--orange);}
+  .rc-leg{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--cream-dim);} .rc-leg b{color:var(--cream);font-weight:800;} .rc-leg u{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-end:5px;text-decoration:none;} .rc-leg u.p{background:var(--green);} .rc-leg u.q{background:var(--orange);}
+  .rc-foot{display:flex;gap:8px;margin-top:12px;} .rc-foot>div{flex:1;background:var(--surface-2);border-radius:12px;padding:8px 10px;} .rc-foot span{display:block;font-size:11px;color:var(--cream-dim);font-weight:700;} .rc-foot b{font-family:'Cairo';font-size:17px;font-weight:800;} .rc-foot b.r{color:#ec8179;} .rc-foot b.y{color:var(--gold-soft);}
   .rv-month{font-weight:800; font-size:14px; color:var(--gold-soft); margin:16px 2px 6px;}
   .rv-card{background:var(--surface); border:1px solid var(--line); border-radius:15px; padding:10px 12px; margin-bottom:8px;}
   .rv-card.inc{cursor:pointer;} .rv-card.exp{border-inline-start:3px solid #ec8179;} .rv-card.inc{border-inline-start:3px solid var(--green);}
@@ -2813,8 +2818,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '1.0.5';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 79;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '1.0.6';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 80;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
@@ -4440,16 +4445,7 @@ function revGroups(bks, exps){
 const CUR_TITLES = {SYP:'ليرة سورية', USD:'دولار'};
 const CUR_SHORT = {SYP:'ل.س', USD:'$'};
 function currencyStrips(groups, sums, merged){
-  return groups.map(c=>{
-    const g = sums[c];
-    return `
-  <div class="section-title" style="margin-top:${c===groups[0]?'0':'14px'}">${merged ? 'ليرة سورية (مدمج)' : CUR_TITLES[c]}</div>
-  <div class="revenue-strip">
-    <div class="stat-card green"><div class="lbl">إيرادات ${CUR_SHORT[c]}</div><div class="val">${fmtMoney(g.rev)}</div></div>
-    <div class="stat-card red"><div class="lbl">مصاريف ${CUR_SHORT[c]}</div><div class="val">${fmtMoney(g.exp)}</div></div>
-    <div class="stat-card gold"><div class="lbl">الصافي ${CUR_SHORT[c]}</div><div class="val">${fmtMoney(g.net)}</div></div>
-  </div>`;
-  }).join('');
+  return groups.map(c=>totalCardC(sums[c], c, merged)).join('');
 }
 
 /* ===== Unit revenue page (v36): merged cards + statement, per-currency, print/PDF/image ===== */
@@ -4477,6 +4473,14 @@ function revStatusText(r){
   if(r.canc) return r.paid>0 ? 'ملغى · عربون محتفظ به' : 'ملغى · استُرد العربون';
   return r.settled ? 'مُسوّى' : (r.status==='rented' ? 'مؤجر' : 'حجز مبدئي');
 }
+function totalCardC(g, c, merged){ const pp = g.rev>0 ? Math.max(0, Math.min(100, Math.round(g.paid/g.rev*100))) : 0; return `
+    <div class="rv-total rv-c">
+      <div class="rc-top"><div><div class="rc-cur">${merged ? tr('ليرة سورية (مدمج)') : tr(CUR_TITLES[c])}</div><div class="rc-l">${tr('في الصندوق الآن')}</div></div>
+        <div class="rc-box"><b class="${g.paidNet<0?'r':''}" dir="ltr">${fmtMoney(g.paidNet)}</b><span>${CUR_SHORT[c]}</span></div></div>
+      <div class="rc-bar"><i class="p" style="width:${pp}%"></i><i class="q" style="width:${100-pp}%"></i></div>
+      <div class="rc-leg"><span><u class="p"></u>${tr('محصّل')} <b dir="ltr">${fmtMoney(g.paid)}</b></span><span><u class="q"></u>${tr('باقي عند الزبائن')} <b dir="ltr">${fmtMoney(g.remain)}</b></span></div>
+      <div class="rc-foot"><div><span>${tr('المصاريف')}</span><b class="r" dir="ltr">${g.exp>0?'−':''}${fmtMoney(g.exp)}</b></div><div><span>${tr('الإجمالي بعد المصاريف')}</span><b class="y" dir="ltr">${fmtMoney(g.net)}</b></div></div>
+    </div>`; }
 function screenRevenue(){
   const m = revenueModel();
   const {u, mode, anchor, rows, groups, sums, merged} = m;
@@ -4503,10 +4507,7 @@ function screenRevenue(){
       ${actions?`<div class="rv-act">${actions}</div>`:''}
     </div>`;
   }).join('');
-  const totals = groups.map(c=>{ const g = sums[c]; return `
-    <div class="rv-total"><div class="rv-tt">${merged ? tr('ليرة سورية (مدمج)') : tr(CUR_TITLES[c])}</div>
-      <div class="rv-tg"><div><span>${tr('إيرادات')}</span><b class="g">${fmtMoney(g.rev)}</b></div><div><span>${tr('مصاريف')}</span><b class="r">${fmtMoney(g.exp)}</b></div><div><span>${tr('الصافي')}</span><b class="y">${fmtMoney(g.net)}</b></div></div>
-      <div class="rv-tg2"><span>${tr('محصّل')}: <b>${fmtMoney(g.paid)}</b></span><span>${tr('غير محصّل')}: <b class="${g.remain>0?'r':''}">${fmtMoney(g.remain)}</b></span><span class="y">${CUR_SHORT[c]}</span></div></div>`; }).join('');
+  const totals = groups.map(c=>totalCardC(sums[c], c, merged)).join('');
   return `
   <div class="rv-tools">
     <button class="rv-tb gold" id="rvPdf">${icon('download')}<span>تنزيل PDF</span></button>
@@ -4539,7 +4540,7 @@ async function renderRevenueReportPages(){
   const W=1240, H=1754, PAD=90, GOLD='#c9a227', GOLD_D='#8a6a00';
   const pages = []; let c, x, y;
   const startX = rtl ? W-PAD : PAD, endX = rtl ? PAD : W-PAD, dir = rtl ? -1 : 1, al = rtl ? 'right' : 'left';
-  const cols = [150,300,190,150,150,120]; // date, name, amount, paid, remain, status
+  const cols = [140,250,240,150,150,130]; // date, name, amount, paid, remain, status
   const colPos = []; { let p = startX; cols.forEach(w=>{ colPos.push(p); p += dir*w; }); }
   const fit = (t, w, font)=>{ x.font = font; t = String(t); if(x.measureText(t).width<=w) return t; while(t.length>1 && x.measureText(t+'…').width>w) t = t.slice(0,-1); return t+'…'; };
   const newPage = (first)=>{
@@ -4567,7 +4568,7 @@ async function renderRevenueReportPages(){
     const g = m.sums[cg], sym = CUR_SHORT[cg];
     x.fillStyle='#faf4dc'; x.fillRect(PAD, y, W-2*PAD, 112); x.strokeStyle='#e0d3a0'; x.lineWidth=2; x.strokeRect(PAD, y, W-2*PAD, 112);
     x.textAlign=al; x.fillStyle=GOLD_D; x.font='700 24px '+FONT; x.fillText((m.merged?T('ليرة سورية (مدمج)'):T(CUR_TITLES[cg])), startX+dir*16, y+24);
-    const items = [['إيرادات',g.rev,'#1f8a5c'],['مصاريف',g.exp,'#c23f36'],['الصافي',g.net,'#8a6a00'],['محصّل',g.paid,'#333'],['غير محصّل',g.remain,'#c23f36']];
+    const items = [['في الصندوق',g.paidNet,'#1f8a5c'],['محصّل',g.paid,'#333'],['باقي عند الزبائن',g.remain,'#b8860b'],['مصاريف',g.exp,'#c23f36'],['الإجمالي بعد المصاريف',g.net,'#8a6a00']];
     const cw = (W-2*PAD-32)/5;
     items.forEach(([l,v,col],i)=>{ const cx = startX + dir*(16 + i*cw); x.fillStyle='#777'; x.font='400 20px '+FONT; x.textAlign=al; x.fillText(T(l), cx, y+60); x.fillStyle=col; x.font='800 28px '+FONT; x.fillText(fmtMoney(v)+' '+sym, cx, y+92); });
     y += 112+16;
