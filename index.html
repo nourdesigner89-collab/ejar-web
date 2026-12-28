@@ -2792,7 +2792,7 @@ function canRefundBk(){ return canEditBooking(); }
 function canEditExpense(){ return userRole==='manager' || userRole==='assistant' || userRole==='staff'; }
 function canAddExpense(){ return isOwnerMode || userRole==='staff'; }
 function staffRevFrom(){ const d=new Date(); d.setDate(d.getDate()-6); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
-function revVisibleB(b){ if(userRole!=='staff') return true; return b.date>=staffRevFrom() && b.date<=todayStr(); }   // staff see income of the last 7 days only (all expenses)
+function revVisibleB(b){ if(userRole!=='staff') return true; return b.date>=staffRevFrom(); }   // staff see income from the last 7 days onward (older history hidden, upcoming bookings shown); all expenses
 function canDeleteBooking(){ return !legacyLocked() && userRole==='manager'; }
 function canPayBooking(){ return !legacyLocked() && (userRole==='manager' || userRole==='assistant' || userRole==='staff'); }   // v1.0.5: same people as the booking form
 function canCreateBooking(){ return !legacyLocked() && (userRole==='manager' || userRole==='assistant' || userRole==='staff'); }
@@ -2818,8 +2818,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '1.0.6';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 80;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '1.0.7';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 81;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
@@ -7531,7 +7531,7 @@ function bindModalEvents(){
     const settleBtn = document.getElementById('settleBtn');
     if(settleBtn) settleBtn.onclick = ()=>{ b.settled=true; b.settledBy=getUserName()||null; toast('تمت تسوية اليوم مع المحاسب'); scheduleCloudSync(); closeModal(); renderScreen(); };
     const payNewBtn = document.getElementById('payNewBtn');
-    if(payNewBtn) payNewBtn.onclick = ()=> swapModal({type:'paySheet', bookingId:b.id, day:m.day, refund:false, draft:{a:remainingAmt(b)>0?String(remainingAmt(b)):'', m:'cash', n:getPays(b).length?'':'عربون', d:todayStr()}});
+    if(payNewBtn) payNewBtn.onclick = ()=> swapModal({type:'paySheet', bookingId:b.id, day:m.day, refund:false, draft:{a:'', m:'cash', n:getPays(b).length?'':'عربون', d:todayStr()}});
     const payAllBtn = document.getElementById('payAllBtn');
     if(payAllBtn) payAllBtn.onclick = ()=>{ const r = remainingAmt(b); if(r<=0) return; setPays(b, getPays(b).concat([{d:todayStr(), a:r, m:'cash', n:'تسوية نهائية', by:(getUserName()||'').slice(0,40)}])); b.updatedBy = getUserName()||null; toast('تم تسديد المتبقي'); scheduleCloudSync(); swapModal({type:'dayDetail', bookingId:b.id, day:m.day}); renderScreen(); };
     const refundBtn = document.getElementById('refundBtn');
@@ -7935,6 +7935,39 @@ setTimeout(()=>{
     render();
   }
 }, 7000);
+
+
+/* ===== keep the keyboard open: a background re-render (sync, reconnect) rebuilds the screen and kills the focused field. Remember the field before, put focus + text + caret back after ===== */
+(function(){
+  const orig = render;
+  function sig(el){
+    if(!el) return null;
+    if(el.id) return {sel:'#'+CSS.escape(el.id)};
+    const root = el.closest('#modal-slot,#screen'); if(!root) return null;
+    const cls = el.className && typeof el.className==='string' ? '.'+el.className.trim().split(/\s+/).join('.') : '';
+    const q = el.tagName.toLowerCase()+cls+(el.getAttribute('data-svc-f')?'[data-svc-f="'+el.getAttribute('data-svc-f')+'"]':'');
+    return {sel:q, idx:[...root.querySelectorAll(q)].indexOf(el), root:root.id};
+  }
+  render = function(){
+    const a = document.activeElement;
+    let keep = null;
+    try{
+      if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA') && a.closest('#modal-slot,#screen') && a.type!=='checkbox' && a.type!=='radio'){
+        keep = {sig:sig(a), val:a.value, s:a.selectionStart, e:a.selectionEnd, el:a};
+      }
+    }catch(e){ keep = null; }
+    const r = orig.apply(this, arguments);
+    try{
+      if(keep && keep.sig && !document.body.contains(keep.el)){
+        const root = keep.sig.root ? document.getElementById(keep.sig.root) : document;
+        const list = root ? root.querySelectorAll(keep.sig.sel) : [];
+        const n = keep.sig.idx!=null && keep.sig.idx>=0 ? list[keep.sig.idx] : list[0];
+        if(n){ if(n.value!==keep.val) n.value = keep.val; n.focus({preventScroll:true}); try{ n.setSelectionRange(keep.s, keep.e); }catch(e){} }
+      }
+    }catch(e){}
+    return r;
+  };
+})();
 
 // When connectivity returns, make sure nothing is left un-synced.
 window.addEventListener('online', ()=>{
