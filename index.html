@@ -2252,6 +2252,14 @@ function cleanExpenses(arr){
     const c = Object.assign({}, e); c.id = _sid(e.id, 80); c.unitId = _sid(e.unitId, 100); c.date = _DATE_RE.test(e.date) ? e.date : '1970-01-01';
     c.desc = _s(e.desc, 300); c.amount = _n(e.amount); c.currency = (e.currency==='USD'||e.currency==='SYP') ? e.currency : ''; return c; });
 }
+/* field-level merge: keep what THIS device changed (local vs base), take everything else from the newer server copy */
+function mergeBk(base, local, remote){
+  const r = JSON.parse(JSON.stringify(remote));
+  BK_ALLOWED.forEach(k=>{
+    if(stable(local[k])!==stable(base ? base[k] : undefined)){ if(local[k]===undefined) delete r[k]; else r[k] = JSON.parse(JSON.stringify(local[k])); }
+  });
+  return r;
+}
 function bkCore(b){ const c = {}; BK_ALLOWED.forEach(k=>{ if(b[k]!==undefined) c[k] = JSON.parse(JSON.stringify(b[k])); }); return c; }
 function rndHex(n){ try{ const a = new Uint8Array(n); (window.crypto||window.msCrypto).getRandomValues(a); return Array.from(a, x=>(x%36).toString(36)).join(''); }catch(e){ return Math.random().toString(36).slice(2,2+n); } }
 function newBookingKey(){ return 'b'+Date.now().toString(36)+rndHex(5); }
@@ -2271,7 +2279,7 @@ function startBookingsListener(o){
   stopBookingsListener();
   let first = true;
   unsubBookings = bkRef(o).onSnapshot((snap)=>{
-    let remote = 0, who = '';
+    let remote = 0, who = '', mergedLocal = false;
     if(first && snap.empty && snap.metadata && snap.metadata.fromCache) return;   // empty local cache: wait for the server, never blank the screen
     if(first){
       first = false; cloudBk = {}; const arr = [];
@@ -2284,14 +2292,18 @@ function startBookingsListener(o){
         if(ch.doc.metadata && ch.doc.metadata.hasPendingWrites) return;      // our own write, still travelling
         const x = cleanBooking(ch.doc.data()); if(!x) return;
         if(cloudBk[id] && stable(x)===stable(cloudBk[id].doc)) return;         // already known (our own write)
-        cloudBk[id] = {doc:x, core:stable(bkCore(x))};
         const i = BOOKINGS.findIndex(b=>b.id===id);
-        if(i>=0) BOOKINGS[i] = x; else BOOKINGS.push(x);
+        let nx = x;
+        // an edit of ours that is not sent yet must survive a change that arrives from someone else (it used to be overwritten, so the first try "did nothing")
+        if(i>=0 && cloudBk[id] && stable(bkCore(BOOKINGS[i]))!==cloudBk[id].core){ nx = mergeBk(cloudBk[id].doc, BOOKINGS[i], x); mergedLocal = true; }
+        cloudBk[id] = {doc:x, core:stable(bkCore(x))};
+        if(i>=0) BOOKINGS[i] = nx; else BOOKINGS.push(nx);
         if(!authUser || x.updatedByUid!==authUser.uid){ remote++; who = x.updatedBy || x.createdBy || who; }
       });
     }
     saveStateLocalOnly();
     if(remote) noteRemote(who);
+    if(mergedLocal) setTimeout(scheduleCloudSync, 200);
     syncStatus = (snap.metadata && snap.metadata.fromCache) ? (navigator.onLine===false ? 'offline' : 'syncing') : 'synced';
     render();
   }, (err)=>{ syncStatus='error'; refreshSyncBadge(); if(workspaceUid && err && err.code==='permission-denied') recheckMembership(); });
@@ -2336,7 +2348,7 @@ async function pushBookings(){
   });
   Object.keys(cloudBk).forEach(id=>{ if(!seen.has(id)){ jobs.push({id, op:'delete', prev:cloudBk[id].doc, doc:null}); ownDel.add(id); setTimeout(()=>ownDel.delete(id), 30000); } });
   if(!jobs.length) return true;
-  let denied = false, failed = false, quotaHit = '';
+  let denied = false, failed = false, quotaHit = '', staleRetry = false;
   for(let i=0;i<jobs.length;i+=15){
     await Promise.all(jobs.slice(i,i+15).map(async j=>{
       try{
@@ -2369,6 +2381,20 @@ async function pushBookings(){
           const lb = BOOKINGS.find(x=>x.id===j.id); if(lb) BK_STAMPS.forEach(k=>{ lb[k] = j.doc[k]; });
         }
       }catch(e){
+        if(e && e.code==='permission-denied' && j.op==='update'){      // maybe only a stale revision: someone saved this booking a moment ago
+          try{
+            const fs = await bkRef(o).doc(j.id).get({source:'server'});
+            if(fs.exists){
+              const fr = cleanBooking(fs.data());
+              if(fr && (fr.rev||0)!==((j.prev&&j.prev.rev)||0)){
+                const k = BOOKINGS.findIndex(x=>x.id===j.id);
+                if(k>=0) BOOKINGS[k] = mergeBk(j.prev, BOOKINGS[k], fr);
+                cloudBk[j.id] = {doc:fr, core:stable(bkCore(fr))};
+                staleRetry = true; return;
+              }
+            }
+          }catch(e3){}
+        }
         if(e && e.code==='permission-denied'){            // the server refused: undo this change locally
           denied = true; window.__denyInfo = j.op; window.__denySvc = !!(j.doc && Array.isArray(j.doc.svc) && j.doc.svc.length && (j.op==='create' || JSON.stringify(j.doc.svc)!==JSON.stringify((j.prev&&j.prev.svc)||[])));
           if(j.op==='create') BOOKINGS = BOOKINGS.filter(x=>x.id!==j.id);
@@ -2378,6 +2404,7 @@ async function pushBookings(){
     }));
   }
   if(denied){ saveStateLocalOnly(); toast(window.__denySvc && !quotaHit ? 'رفض الخادم حفظ الحجز مع الخدمات. حاول بدون الخدمات وراسل المطوّر' : quotaHit==='update' ? 'بلغت الحد اليومي للتعديلات. حاول غدًا' : quotaHit ? (workspaceUid ? 'بلغت الحد اليومي للحجوزات الجديدة. حاول غدًا أو اطلب من المالك' : 'بلغت الحد اليومي للحجوزات الجديدة. حاول غدًا') : (window.__denyInfo==='update' && (!workspaceUid || userRole==='manager' || userRole==='assistant') ? 'لم يُحفظ التعديل: قد يكون الحجز تغيّر من جهاز آخر. تحقق من آخر نسخة ثم أعد المحاولة' : 'ليست لديك صلاحية لهذا الإجراء') + diagTag()); render(); if(workspaceUid && !quotaHit) recheckMembership(); }
+  if(staleRetry && !denied && !failed){ saveStateLocalOnly(); render(); setTimeout(scheduleCloudSync, 300); }
   if(failed){ clearTimeout(bkRetryTimer); bkRetryTimer = setTimeout(scheduleCloudSync, 20000); }
   return !failed;
 }
@@ -2833,8 +2860,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '1.0.8';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 82;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '1.0.9';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 83;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
@@ -4571,9 +4598,35 @@ async function renderRevenueReportPages(){
   const W=1240, H=1754, PAD=90, GOLD='#c9a227', GOLD_D='#8a6a00';
   const pages = []; let c, x, y;
   const startX = rtl ? W-PAD : PAD, endX = rtl ? PAD : W-PAD, dir = rtl ? -1 : 1, al = rtl ? 'right' : 'left';
-  const cols = [140,250,240,150,150,130]; // date, name, amount, paid, remain, status
+  const cols = [110,220,240,160,160,170]; // date, name, amount, paid, remain, status
   const colPos = []; { let p = startX; cols.forEach(w=>{ colPos.push(p); p += dir*w; }); }
   const fit = (t, w, font)=>{ x.font = font; t = String(t); if(x.measureText(t).width<=w) return t; while(t.length>1 && x.measureText(t+'…').width>w) t = t.slice(0,-1); return t+'…'; };
+  /* text that never gets cut: wrap at spaces (long words shrink first), a long number shrinks, the currency drops to the next line */
+  const wrapLines = (t, w, size, weight, maxLines)=>{
+    let sz = size, words = String(t).split(/\s+/).filter(Boolean);
+    if(!words.length) return {lines:[''], size:sz};
+    for(;;){
+      x.font = weight+' '+sz+'px '+FONT;
+      if(words.every(wd=>x.measureText(wd).width<=w) || sz<=16) break; sz -= 1;
+    }
+    const lines = []; let cur = '';
+    words.forEach(wd=>{
+      const tryS = cur ? cur+' '+wd : wd;
+      if(x.measureText(tryS).width<=w) cur = tryS;
+      else { if(cur) lines.push(cur); cur = wd; }
+    });
+    if(cur) lines.push(cur);
+    return {lines, size:sz};
+  };
+  const moneyLines = (sign, num, sym, w, size, weight)=>{
+    let sz = size;
+    for(;;){ x.font = weight+' '+sz+'px '+FONT; if(x.measureText(sign+num).width<=w || sz<=16) break; sz -= 1; }
+    x.font = weight+' '+sz+'px '+FONT;
+    if(!sym) return {lines:[sign+num], size:sz};
+    if(x.measureText(sign+num+' '+sym).width<=w) return {lines:[sign+num+' '+sym], size:sz};
+    return {lines:[sign+num, sym], size:sz};
+  };
+  const putLines = (o, xp, yc, lh)=>{ const top = yc - (o.lines.length-1)*lh/2; x.font = o.font || x.font; o.lines.forEach((ln,k)=> x.fillText(ln, xp, top + k*lh)); };
   const newPage = (first)=>{
     c = document.createElement('canvas'); c.width=W; c.height=H; x = c.getContext('2d'); pages.push(c);
     x.fillStyle='#fffdf6'; x.fillRect(0,0,W,H);
@@ -4597,27 +4650,39 @@ async function renderRevenueReportPages(){
   // per-currency summary
   m.groups.forEach(cg=>{
     const g = m.sums[cg], sym = CUR_SHORT[cg];
-    x.fillStyle='#faf4dc'; x.fillRect(PAD, y, W-2*PAD, 112); x.strokeStyle='#e0d3a0'; x.lineWidth=2; x.strokeRect(PAD, y, W-2*PAD, 112);
+    const BH = 218;
+    x.fillStyle='#faf4dc'; x.fillRect(PAD, y, W-2*PAD, BH); x.strokeStyle='#e0d3a0'; x.lineWidth=2; x.strokeRect(PAD, y, W-2*PAD, BH);
     x.textAlign=al; x.fillStyle=GOLD_D; x.font='700 24px '+FONT; x.fillText((m.merged?T('ليرة سورية (مدمج)'):T(CUR_TITLES[cg])), startX+dir*16, y+24);
     const items = [['في الصندوق',g.paidNet,'#1f8a5c'],['محصّل',g.paid,'#333'],['باقي عند الزبائن',g.remain,'#b8860b'],['مصاريف',g.exp,'#c23f36'],['الإجمالي بعد المصاريف',g.net,'#8a6a00']];
-    const cw = (W-2*PAD-32)/5;
-    items.forEach(([l,v,col],i)=>{ const cx = startX + dir*(16 + i*cw); x.fillStyle='#777'; x.font='400 20px '+FONT; x.textAlign=al; x.fillText(T(l), cx, y+60); x.fillStyle=col; x.font='800 28px '+FONT; x.fillText(fmtMoney(v)+' '+sym, cx, y+92); });
-    y += 112+16;
+    const cw = (W-2*PAD-32)/3;
+    items.forEach(([l,v,col],i)=>{
+      const cx = startX + dir*(16 + (i%3)*cw), cy = y + 62 + Math.floor(i/3)*78;
+      x.fillStyle='#777'; x.font='400 20px '+FONT; x.textAlign=al; x.fillText(T(l), cx, cy);
+      const mo = moneyLines(v<0?'−':'', fmtMoney(Math.abs(v)), sym, cw-30, 28, '800');
+      x.fillStyle=col; mo.font = '800 '+mo.size+'px '+FONT; putLines(mo, cx, cy+30+(mo.lines.length>1?8:0), 30);
+    });
+    y += BH+16;
   });
   y += 8; header();
-  const RH = 64;
+  const LH = 30;
   m.rows.forEach((r,i)=>{
-    if(y+RH > H-130){ newPage(false); header(); }
-    if(i%2) { x.fillStyle='#fbf8ee'; x.fillRect(PAD,y,W-2*PAD,RH); }
     const sym = CUR_SHORT[r.cur], inc = r.type==='income';
     x.textAlign=al;
-    x.fillStyle='#222'; x.font='700 22px '+FONT; x.fillText(T(weekdayName(r.date)), colPos[0]+dir*10, y+22);
-    x.fillStyle='#777'; x.font='400 20px '+FONT; x.fillText(fmtDMY(r.date).slice(0,5), colPos[0]+dir*10, y+46);
-    x.fillStyle='#222'; x.fillText(fit(r.name, cols[1]-20, '400 24px '+FONT), colPos[1]+dir*10, y+RH/2);
-    x.font='700 24px '+FONT; x.fillStyle = (inc&&r.canc)?'#b8860b':inc?'#1f8a5c':'#c23f36'; x.fillText((inc?'+':'−')+fmtMoney(r.amount)+' '+sym, colPos[2]+dir*10, y+RH/2);
-    x.font='400 22px '+FONT; x.fillStyle='#333'; if(inc) x.fillText(fmtMoney(r.paid), colPos[3]+dir*10, y+RH/2);
-    x.fillStyle = (inc&&r.remain>0)?'#c23f36':'#777'; if(inc) x.fillText(fmtMoney(r.remain), colPos[4]+dir*10, y+RH/2);
-    x.fillStyle='#555'; x.font='400 20px '+FONT; x.fillText(T(revStatusText(r)), colPos[5]+dir*10, y+RH/2);
+    const nameO = wrapLines(r.name, cols[1]-24, 24, '400'), amtO = moneyLines(inc?'+':'−', fmtMoney(r.amount), sym, cols[2]-24, 24, '700');
+    const stO = wrapLines(T(revStatusText(r)), cols[5]-18, 20, '400');
+    const paidO = inc ? moneyLines('', fmtMoney(r.paid), '', cols[3]-24, 22, '400') : null, remO = inc ? moneyLines('', fmtMoney(r.remain), '', cols[4]-24, 22, '400') : null;
+    const nl = Math.max(2, nameO.lines.length, amtO.lines.length, stO.lines.length);
+    const RH = Math.max(64, nl*LH + 18);
+    if(y+RH > H-130){ newPage(false); header(); }
+    if(i%2) { x.fillStyle='#fbf8ee'; x.fillRect(PAD,y,W-2*PAD,RH); }
+    const yc = y+RH/2; x.textAlign=al;
+    x.fillStyle='#222'; x.font='700 22px '+FONT; x.fillText(T(weekdayName(r.date)), colPos[0]+dir*10, yc-14);
+    x.fillStyle='#777'; x.font='400 20px '+FONT; x.fillText(fmtDMY(r.date).slice(0,5), colPos[0]+dir*10, yc+14);
+    x.fillStyle='#222'; nameO.font='400 '+nameO.size+'px '+FONT; putLines(nameO, colPos[1]+dir*10, yc, LH);
+    x.fillStyle = (inc&&r.canc)?'#b8860b':inc?'#1f8a5c':'#c23f36'; amtO.font='700 '+amtO.size+'px '+FONT; putLines(amtO, colPos[2]+dir*10, yc, LH);
+    if(inc){ x.fillStyle='#333'; paidO.font='400 '+paidO.size+'px '+FONT; putLines(paidO, colPos[3]+dir*10, yc, LH);
+      x.fillStyle = r.remain>0?'#c23f36':'#777'; remO.font='400 '+remO.size+'px '+FONT; putLines(remO, colPos[4]+dir*10, yc, LH); }
+    x.fillStyle='#555'; stO.font='400 '+stO.size+'px '+FONT; putLines(stO, colPos[5]+dir*10, yc, 26);
     x.strokeStyle='#e6dfc8'; x.lineWidth=1; x.beginPath(); x.moveTo(PAD,y+RH); x.lineTo(W-PAD,y+RH); x.stroke();
     y += RH;
   });
