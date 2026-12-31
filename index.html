@@ -2360,13 +2360,15 @@ async function pushBookings(){
       try{
         const ref = bkRef(o).doc(j.id), needQ = (j.op==='create' || j.op==='update'), qkind = j.op==='update' ? 'update' : 'create', FV = firebase.firestore.FieldValue;
         // the audit entry is bound to the booking change: the server refuses a change that has no matching entry
-        const aRef = j.op==='delete' ? wsRef(o).collection('audit').doc(j.id+'_del') : wsRef(o).collection('audit').doc();
+        // v5.1: the delete entry is named <id>_del_<creation time> (unique per life of the booking, so a booking that came back after a restore can be deleted again); the old name <id>_del is the fallback for an old server rule set
+        const delIds = j.op==='delete' ? [j.id+'_del_'+((j.prev&&j.prev.createdAtMs)||0), j.id+'_del'] : [];
+        const aRef = j.op==='delete' ? wsRef(o).collection('audit').doc(delIds[0]) : wsRef(o).collection('audit').doc();
         if(j.op!=='delete') j.doc.lastAudit = aRef.id;
         const auditDoc = bkAudit(j);
-        const build = (form, off)=>{
+        const build = (form, off, ar)=>{
           const batch = cloudDb.batch();
           if(j.op==='delete') batch.delete(ref); else batch.set(ref, j.doc);
-          batch.set(aRef, auditDoc);
+          batch.set(ar||aRef, auditDoc);
           if(needQ){
             const qr = wsRef(o).collection(QCOL[qkind]).doc(uid);
             if(form==='inc') batch.set(qr, {d:quotaDayNum(off), n:FV.increment(1), t:FV.serverTimestamp(), b:j.id}, {merge:true});
@@ -2374,10 +2376,10 @@ async function pushBookings(){
           }
           return batch;
         };
-        const attempts = needQ ? quotaAttempts(qkind) : [[null,0]];
+        const attempts = needQ ? quotaAttempts(qkind) : (j.op==='delete' ? delIds.map(x=>[null,0,wsRef(o).collection('audit').doc(x)]) : [[null,0]]);
         let lastErr = null;
-        for(const [form,off] of attempts){
-          try{ await build(form,off).commit(); lastErr = null; if(needQ){ quotaPrefs[qkind] = {form, off}; quotaCountInc(qkind); } break; }
+        for(const [form,off,ar] of attempts){
+          try{ await build(form,off,ar).commit(); lastErr = null; if(needQ){ quotaPrefs[qkind] = {form, off}; quotaCountInc(qkind); } break; }
           catch(e){ lastErr = e; if(!(e && e.code==='permission-denied')) break; }
         }
         if(lastErr){ if(needQ && quotaCountGet(qkind)>=quotaCap(qkind)) quotaHit = qkind; throw lastErr; }
@@ -2400,6 +2402,9 @@ async function pushBookings(){
               }
             }
           }catch(e3){}
+        }
+        if(e && e.code==='permission-denied' && j.op==='delete'){      // already deleted from another device? then there is nothing left to refuse
+          try{ const gone = await bkRef(o).doc(j.id).get({source:'server'}); if(!gone.exists){ delete cloudBk[j.id]; return; } }catch(e4){}
         }
         if(e && e.code==='permission-denied'){            // the server refused: undo this change locally
           denied = true; window.__denyInfo = j.op; window.__denySvc = !!(j.doc && Array.isArray(j.doc.svc) && j.doc.svc.length && (j.op==='create' || JSON.stringify(j.doc.svc)!==JSON.stringify((j.prev&&j.prev.svc)||[])));
@@ -2425,19 +2430,39 @@ function bkProblems(c){
   [['name',200],['phone',60],['notes',4000],['tenantNote',2000],['unitId',100],['date',40],['endDate',40],['checkin',40],['checkout',40],['currency',10],['createdBy',100],['updatedBy',100],['settledBy',100]].forEach(a=>txt(a[0],a[1]));
   return p;
 }
+/* clamp one legacy booking to what the server rules accept (a single odd booking must never block the whole upgrade) */
+function bkFit(c){
+  const lim = {name:200, phone:60, notes:4000, tenantNote:2000, unitId:100, date:40, endDate:40, checkin:40, checkout:40, currency:10, createdBy:100, updatedBy:100, settledBy:100, status:40};
+  Object.keys(lim).forEach(k=>{ if(typeof c[k]==='string' && c[k].length>lim[k]) c[k] = c[k].slice(0, lim[k]); });
+  ['total','deposit','damageFee'].forEach(k=>{ if(c[k]!==undefined && (typeof c[k]!=='number' || !isFinite(c[k]) || c[k]<0)) c[k] = 0; });
+  if(typeof c.total!=='number') c.total = 0;
+  if(c.rating!==undefined && (typeof c.rating!=='number' || !isFinite(c.rating) || c.rating<0 || c.rating>5)) delete c.rating;
+  if(c.settled!==undefined && typeof c.settled!=='boolean') c.settled = !!c.settled;
+  if(c.svc!==undefined && !Array.isArray(c.svc)) delete c.svc; if(Array.isArray(c.svc) && c.svc.length>20) c.svc = c.svc.slice(0,20);
+  if(c.pays!==undefined && !Array.isArray(c.pays)) delete c.pays; if(Array.isArray(c.pays) && c.pays.length>40) c.pays = c.pays.slice(-40);
+  if(c.photos!==undefined && !Array.isArray(c.photos)) delete c.photos; if(Array.isArray(c.photos) && c.photos.length>20) c.photos = c.photos.slice(0,20);
+  return c;
+}
 async function migrateBookingsV2(){
   const o = authUser.uid, now = Date.now(), byId = {};
   BOOKINGS.forEach(b=>{ if(!b) return; if(!b.id) b.id = newBookingKey(); byId[b.id] = b; });
   const list = Object.values(byId), bad = [];
-  const docOf = b => Object.assign({}, bkCore(b), {id:String(b.id), createdByUid:o, createdAtMs:now, rev:1, updatedByUid:o, updatedAtMs:now});
+  const docOf = b => bkFit(Object.assign({}, bkCore(b), {id:String(b.id), createdByUid:o, createdAtMs:now, rev:1, updatedByUid:o, updatedAtMs:now}));
+  /* v5.1: an earlier attempt that stopped half-way leaves booking documents behind, and a second attempt could never overwrite them (the rules want rev+1),
+     so the upgrade failed at every login for ever. Now: look at what is already there; skip what is identical, delete-and-recreate what differs,
+     keep documents that exist only in the cloud (nothing is ever lost; they simply appear in the list). */
+  const have = {};
+  try{ (await bkRef(o).get()).docs.forEach(d=>{ have[d.id] = d.data(); }); }catch(e){}
+  const todo = list.filter(b=>{ const h = have[String(b.id)]; return !h || stable(bkCore(h)) !== stable(bkCore(b)); });
+  for(const b of todo){ if(have[String(b.id)]){ try{ await bkRef(o).doc(String(b.id)).delete(); }catch(e){} } }
   // small batches (5): the rules may read at most a handful of documents per batch, so a big one is refused as a whole
-  for(let i=0;i<list.length;i+=5){
-    const part = list.slice(i,i+5), batch = cloudDb.batch();
-    part.forEach(b=>batch.set(bkRef(o).doc(b.id), docOf(b)));
+  for(let i=0;i<todo.length;i+=5){
+    const part = todo.slice(i,i+5), batch = cloudDb.batch();
+    part.forEach(b=>batch.set(bkRef(o).doc(String(b.id)), docOf(b)));
     try{ await batch.commit(); }
     catch(e){
       for(const b of part){        // find out exactly which booking is refused
-        try{ await bkRef(o).doc(b.id).set(docOf(b)); }
+        try{ await bkRef(o).doc(String(b.id)).set(docOf(b)); }
         catch(e2){ bad.push({id:b.id, code:(e2&&e2.code)||'?', why:bkProblems(docOf(b))}); }
       }
     }
@@ -2446,6 +2471,8 @@ async function migrateBookingsV2(){
   try{ await wsRef(o).update({bookingsV2:true, BOOKINGS: firebase.firestore.FieldValue.delete(), updatedAt: Date.now()}); }
   catch(e){ e.detail = 'office '+((e&&e.code)||'?'); throw e; }
   bookingsV2 = true;
+  const extra = Object.keys(have).filter(id=>!byId[id]).length;
+  if(extra) setTimeout(()=>toast('أُعيدت '+extra+' حجوزات كانت محفوظة في السحابة وغير ظاهرة عندك. يمكنك حذف ما لا تريده'), 2500);
 }
 
 /* ---- app lock (4-digit PIN kept as a salted SHA-256 hash on this device only) ---- */
@@ -2866,8 +2893,8 @@ const MAIL_TYPOS = {'gmial.com':'gmail.com','gmai.com':'gmail.com','gamil.com':'
 function suggestMail(email){ const m = String(email||'').trim().toLowerCase().match(/^([^\s@]+)@([^\s@]+)$/); return (m && MAIL_TYPOS[m[2]]) ? m[1]+'@'+MAIL_TYPOS[m[2]] : ''; }
 let authLastEmail2 = '';
 const GOOGLE_NATIVE_READY = false;   /*the build flips this to true only when a Google web client id secret is configured*/
-const APP_BUILD = '1.0.12';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
-const BUILD_NUM = 86;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
+const APP_BUILD = '1.0.14';   // the ONLY visible version (account page, support e-mail, Android versionName, APK file name). Format: MAJOR.MINOR.PATCH
+const BUILD_NUM = 88;   // HIDDEN internal build (never shown to users; the admin page maps it to the visible version via VERSIONS). numeric build: compared with config/app.minBuild (update gate) and reported to appVersions/{uid}
 /* breadcrumbs for the Google sign-in: survive an app crash, shown under the login screen so the cause can be read */
 function gdbg(step){ try{ localStorage.setItem('ejar_gdbg', step+' @'+new Date().toTimeString().slice(0,8)); }catch(e){} }
 function gdbgText(){ try{ const v = localStorage.getItem('ejar_gdbg'); if(!v) return ''; return /^1 /.test(v) ? v+' → the app closed during sign-in' : v; }catch(e){ return ''; } }
